@@ -8611,6 +8611,8 @@ fn catch_up_ends_on_a_heavier_chain_that_ends_below_the_ready_bodies() {
         st.max_ordered_height
     );
     assert_eq!(st.max_ordered_height, 3, "the new path ends at 3");
+}
+
 /// A dead-end rewind clamps the high-water marks to the live path so lag
 /// and walk-ahead still drive the next header poll instead of latching done.
 #[test]
