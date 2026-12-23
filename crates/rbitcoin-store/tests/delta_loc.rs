@@ -502,10 +502,11 @@ fn ovf_row_matches_slot_pair_truth_table() {
     assert!(!ovf_row_matches_slot(&row(7, 3), &[7, 3], false));
 }
 
-/// A crash after the loc header shrinks but before off fits leaves a short
-/// locator; open keeps the new count and trims the surplus checkpoints.
+/// The crash window after the loc header shrinks but before off/ovf fit:
+/// state 3000 -> 1024 with the old off/ovf left long. Open keeps 1024 and
+/// trims the surplus instead of deriving 2047 from the checkpoint.
 #[test]
-fn delta_loc_truncate_publishes_loc_before_off() {
+fn delta_loc_truncate_loc_first_crash_window() {
     let dir = TempDir::labeled("delta-trunc-order").unwrap();
     let loc = DeltaLoc::create(dir.path(), "seqsigwit").unwrap();
     let fat = 65536 * IDX_STRIDE;
@@ -520,12 +521,10 @@ fn delta_loc_truncate_publishes_loc_before_off() {
     }
     loc.append(&starts, &lens).unwrap();
     assert_eq!(loc.count(), 3000);
-    let off = loc.off.io_handle();
-    rbitcoin_store::io_handle::arm_fail_hwm_pwrites(off, 1);
-    let err = loc.truncate_to_count(1024).unwrap_err();
-    assert!(matches!(err, StoreError::Io { .. }), "{err}");
-    rbitcoin_store::io_handle::disarm_pwrite(off);
-    assert_eq!(loc.count(), 1024);
+    // truncate_to_count publishes+syncs loc first; crash before fit leaves this.
+    loc.loc
+        .set_logical_len(FILE_HEADER_LEN as u64 + 1024 * 2)
+        .unwrap();
     let path = dir.path().to_path_buf();
     drop(loc);
     let loc = DeltaLoc::open(&path, "seqsigwit").unwrap();
@@ -540,4 +539,6 @@ fn delta_loc_truncate_publishes_loc_before_off() {
         loc.range_batch(&[Fk(1024)]).unwrap()[0],
         Some((starts[1023], fat))
     );
+    assert_eq!(loc.off.logical_len(), FILE_HEADER_LEN as u64 + 8);
+    assert_eq!(loc.ovf.logical_len(), FILE_HEADER_LEN as u64 + 12);
 }

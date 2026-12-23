@@ -110,17 +110,19 @@ pub fn ovf_row_matches_slot(row: &[u8; 16], slot: &[u8; 2], pair: bool) -> bool 
     if pair {
         let strides = le_u32!(row, 8);
         let n_out = le_u32!(row, 12);
-        if slot[0] != 0 && u32::from(slot[0]) != strides {
-            return false;
-        }
-        if slot[1] != 0 && u32::from(slot[1]) != n_out {
-            return false;
-        }
-        // Every overflow byte must carry its overflow marker: OR accepted a
-        // row whose strides/n_out could not be encoded by the published slot.
-        let strides_ovf = slot[0] == 0 && strides >= 256;
-        let n_out_ovf = slot[1] == 0 && n_out >= 256;
-        return strides_ovf && n_out_ovf;
+        let strides_ok = if slot[0] != 0 {
+            u32::from(slot[0]) == strides
+        } else {
+            strides >= 256
+        };
+        let n_out_ok = if slot[1] != 0 {
+            u32::from(slot[1]) == n_out
+        } else {
+            n_out >= 256
+        };
+        // Both bytes must agree: a zero slot byte needs its overflow field,
+        // and a nonzero byte needs the packed value. OR accepted a mixed row.
+        return strides_ok && n_out_ok;
     }
     if slot[0] != 0 || slot[1] != 0 {
         return false;

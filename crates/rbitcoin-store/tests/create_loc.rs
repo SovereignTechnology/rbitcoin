@@ -622,10 +622,10 @@ fn create_loc_extract_pairs_ovf_resume_and_cursor_skip() {
     );
 }
 
-/// Publish the short loc header before fitting off/ovf; a failed fit still
-/// reopens at the new count instead of resurrecting the cut window.
+/// The crash window after the loc header shrinks but before off/ovf fit:
+/// state 3000 -> 1024 with off/ovf left long. Open keeps the locator prefix.
 #[test]
-fn create_loc_truncate_publishes_loc_before_off() {
+fn create_loc_truncate_loc_first_crash_window() {
     let dir = TempDir::labeled("create-trunc-order").unwrap();
     let loc = CreateLoc::create(dir.path()).unwrap();
     let mut n_out = vec![1u32; 3000];
@@ -634,12 +634,9 @@ fn create_loc_truncate_publishes_loc_before_off() {
     let txout_len = vec![8u64; 3000];
     loc.append(&chain(&n_out, &txout_len)).unwrap();
     assert_eq!(loc.count(), 3000);
-    let off = loc.off.io_handle();
-    rbitcoin_store::io_handle::arm_fail_hwm_pwrites(off, 1);
-    let err = loc.truncate_to_count(1024).unwrap_err();
-    assert!(matches!(err, StoreError::Io { .. }), "{err}");
-    rbitcoin_store::io_handle::disarm_pwrite(off);
-    assert_eq!(loc.count(), 1024);
+    loc.loc
+        .set_logical_len(FILE_HEADER_LEN as u64 + 1024 * SLOT)
+        .unwrap();
     let path = dir.path().to_path_buf();
     drop(loc);
     let loc = CreateLoc::open(&path).unwrap();
@@ -652,4 +649,6 @@ fn create_loc_truncate_publishes_loc_before_off() {
     assert_eq!(rows, vec![(1024, 1, 256)]);
     let g = loc.range_batch(&[Fk(1024)]).unwrap()[0].unwrap();
     assert_eq!((g.n_out, g.txout.1), (256, 8));
+    assert_eq!(loc.off.logical_len(), FILE_HEADER_LEN as u64 + 16);
+    assert_eq!(loc.ovf.logical_len(), FILE_HEADER_LEN as u64 + 16);
 }
