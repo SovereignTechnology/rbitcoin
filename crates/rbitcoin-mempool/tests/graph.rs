@@ -1016,3 +1016,24 @@ fn a_removal_batch_leaves_the_index_a_fresh_graph_has() {
         fresh.worst_rep_rate.len() as u64
     );
 }
+
+/// A filtered ancestor chunk is not pulled back in through a selected child.
+#[test]
+fn select_block_template_does_not_pull_filtered_ancestor() {
+    let mut g = TxGraph::new();
+    let parent = spend_op([5u8; 32], 50_000, 40_000);
+    let child = spend_all(&[(parent.compute_txid(), 0)], 1, 2);
+    let (pid, cid) = (parent.compute_txid(), child.compute_txid());
+    g.insert(entry_for(&parent, 10_000, 0), &parent);
+    g.insert(entry_for(&child, 1_000, 1), &child);
+    let picked = select_ids(&g, budget(TxGraph::template_tx_weight()), |id| {
+        if id == pid {
+            -10_001
+        } else {
+            0
+        }
+    });
+    // The child chunk pulls the filtered parent as an ancestor, so the whole
+    // chunk is skipped; neither the parent nor the invalid child alone lands.
+    assert!(picked.is_empty(), "filtered ancestor pulled in: {picked:?}");
+}
