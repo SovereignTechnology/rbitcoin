@@ -1017,23 +1017,34 @@ fn a_removal_batch_leaves_the_index_a_fresh_graph_has() {
     );
 }
 
-/// A filtered ancestor chunk is not pulled back in through a selected child.
+/// A chunk skipped/filtered is not re-entered through a selected sibling
+/// chunk that pulls one of its txs in as an ancestor.
 #[test]
 fn select_block_template_does_not_pull_filtered_ancestor() {
     let mut g = TxGraph::new();
     let parent = spend_op([5u8; 32], 50_000, 40_000);
-    let child = spend_all(&[(parent.compute_txid(), 0)], 1, 2);
-    let (pid, cid) = (parent.compute_txid(), child.compute_txid());
-    g.insert(entry_for(&parent, 10_000, 0), &parent);
-    g.insert(entry_for(&child, 1_000, 1), &child);
-    let picked = select_ids(&g, budget(TxGraph::template_tx_weight()), |id| {
-        if id == pid {
-            -10_001
-        } else {
-            0
-        }
-    });
-    // The child chunk pulls the filtered parent as an ancestor, so the whole
-    // chunk is skipped; neither the parent nor the invalid child alone lands.
-    assert!(picked.is_empty(), "filtered ancestor pulled in: {picked:?}");
+    let skipped = spend_all(&[(parent.compute_txid(), 0)], 1, 2);
+    let child = spend_all(&[(parent.compute_txid(), 0)], 1, 3);
+    let sid = skipped.compute_txid();
+    g.insert(entry_for(&parent, 4_000, 0), &parent);
+    g.insert(entry_for(&skipped, 10_000, 1), &skipped);
+    g.insert(entry_for(&child, 6_000, 2), &child);
+    let chunks = g.mining_chunks_best_first();
+    assert_eq!(
+        chunks.len(),
+        2,
+        "parent+skipped chunk and child chunk: {chunks:?}"
+    );
+    let picked = g.select_block_template(
+        budget(TxGraph::template_tx_weight()),
+        |_| 0,
+        |id| *id == sid,
+    );
+    // Parent shares the skipped chunk; selecting the child chunk must not
+    // drag that parent back in.
+    assert!(
+        picked.is_empty(),
+        "skipped chunk ancestor pulled in: {:?}",
+        picked.iter().map(|s| s.txid).collect::<Vec<_>>()
+    );
 }

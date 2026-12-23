@@ -1302,6 +1302,10 @@ impl TxGraph {
         let mut scored: Vec<(u64, u64, Chunk)> = Vec::new();
         let mut filtered: HashSet<Txid> = HashSet::new();
         for ch in self.mining_chunks_for_delta(delta) {
+            if ch.txids.iter().any(&skip) {
+                filtered.extend(ch.txids.iter().copied());
+                continue;
+            }
             let mut mf = 0i128;
             for t in &ch.txids {
                 let base = self.entries.get(t).map(|e| e.fee_sat as i128).unwrap_or(0);
