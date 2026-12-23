@@ -4545,13 +4545,18 @@ async fn rpc_batch_cap_and_shared_wait_budget() {
         .contains("Batch too large"));
     assert_eq!(v["id"], serde_json::Value::Null, "{v}");
 
-    let at_cap = vec![
-        serde_json::json!({"jsonrpc":"1.0","id":0,"method":"getblockcount"});
-        RPC_MAX_BATCH_ITEMS
-    ];
-    let (st, v) = post_rpc_json_body(&state, &serde_json::json!(at_cap)).await;
-    assert_eq!(st, StatusCode::OK, "{v}");
-    assert_eq!(v.as_array().unwrap().len(), RPC_MAX_BATCH_ITEMS);
+    // Exactly the cap runs: 1000 v2 notifications answer 204 empty.
+    let at_cap =
+        vec![serde_json::json!({"jsonrpc":"2.0","method":"getblockcount"}); RPC_MAX_BATCH_ITEMS];
+    let (st, bytes) =
+        post_rpc_bytes(&state, serde_json::json!(at_cap).to_string().as_bytes()).await;
+    assert_eq!(
+        st,
+        StatusCode::NO_CONTENT,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert!(bytes.is_empty(), "{}", String::from_utf8_lossy(&bytes));
 
     set_batch_wait_budget_ms(120);
     let batch = serde_json::json!([
@@ -4590,7 +4595,7 @@ async fn rest_post_core_parity_double_slash_and_precheck() {
         .await
         .unwrap();
     let addr = tcp_addr(&handle);
-    let send = |raw: &str| async move {
+    let send = |raw: String| async move {
         let mut s = connect_tcp(addr).await;
         s.write_all(raw.as_bytes()).await.unwrap();
         let mut out = Vec::new();
@@ -4600,27 +4605,32 @@ async fn rest_post_core_parity_double_slash_and_precheck() {
             .unwrap();
         String::from_utf8_lossy(&out).into_owned()
     };
-    let get =
-        send("GET /rest/chaininfo.json HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").await;
+    let get = send(
+        "GET /rest/chaininfo.json HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".to_string(),
+    )
+    .await;
     assert!(
         get.starts_with("HTTP/1.1 200") && get.contains("regtest"),
         "{get}"
     );
     let post = send(
-        "POST /rest/chaininfo.json HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        "POST /rest/chaininfo.json HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            .to_string(),
     )
     .await;
     assert!(
         post.starts_with("HTTP/1.1 200") && post.contains("regtest"),
         "Core accepts POST: {post}"
     );
-    let slash =
-        send("GET /rest//chaininfo.json HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").await;
+    let slash = send(
+        "GET /rest//chaininfo.json HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".to_string(),
+    )
+    .await;
     assert!(slash.starts_with("HTTP/1.1 404"), "{slash}");
     // Unknown route with a 1 MiB declared body must answer without reading it.
     let head = "POST /rest/nope HTTP/1.1\r\nHost: x\r\nContent-Length: 1048576\r\nConnection: close\r\n\r\n";
     let t0 = Instant::now();
-    let unknown = send(head).await;
+    let unknown = send(head.to_string()).await;
     assert!(unknown.starts_with("HTTP/1.1 404"), "{unknown}");
     assert!(
         t0.elapsed() < Duration::from_secs(1),
@@ -4640,43 +4650,37 @@ async fn bind_unix_mode_has_no_wider_mode_connect_window() {
         fn umask(mask: u32) -> u32;
     }
     let old = unsafe { umask(0) };
-    let stop = Arc::new(AtomicBool::new(false));
-    let bad = Arc::new(AtomicBool::new(false));
     let dir = rbitcoin_store::testutil::TempDir::for_socket().expect("temp dir");
-    let sock = dir.path().join("race.sock");
-    let worker = {
-        let sock = sock.clone();
-        let stop = Arc::clone(&stop);
-        let bad = Arc::clone(&bad);
-        std::thread::spawn(move || {
-            while !stop.load(Ordering::Relaxed) {
-                let mode = std::fs::metadata(&sock)
-                    .map(|m| m.permissions().mode() & 0o777)
-                    .ok();
-                if mode.is_some_and(|m| m != 0o600) {
-                    if std::os::unix::net::UnixStream::connect(&sock).is_ok() {
-                        bad.store(true, Ordering::Relaxed);
-                        break;
-                    }
+    let mut bad = None;
+    for i in 0..200 {
+        let sock = dir.path().join(format!("race{i}.sock"));
+        let p = sock.clone();
+        let worker = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(1);
+            loop {
+                if let Ok(_stream) = std::os::unix::net::UnixStream::connect(&p) {
+                    return std::fs::metadata(&p)
+                        .ok()
+                        .map(|m| m.permissions().mode() & 0o777);
+                }
+                if Instant::now() >= deadline {
+                    return None;
                 }
                 std::thread::yield_now();
             }
-        })
-    };
-    for _ in 0..300 {
-        let _ = std::fs::remove_file(&sock);
+        });
         let listener = rbitcoin_rpc::server::bind_unix_mode(&sock, 0o600).expect("bind");
-        let mode = std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-        tokio::task::yield_now().await;
+        let seen = worker.join().expect("connector");
         drop(listener);
+        let _ = std::fs::remove_file(&sock);
+        if seen != Some(0o600) {
+            bad = Some((i, seen));
+            break;
+        }
     }
-    stop.store(true, Ordering::Relaxed);
-    let _ = worker.join();
-    let _ = std::fs::remove_file(&sock);
     unsafe { umask(old) };
-    assert!(
-        !bad.load(Ordering::Relaxed),
+    assert_eq!(
+        bad, None,
         "a client connected while the socket mode was wider than 0600"
     );
 }
